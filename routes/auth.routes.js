@@ -2,13 +2,50 @@ const express = require('express');
 const router = express.Router();
 const jwt = require('jsonwebtoken');
 const User = require('../models/User');
+const OtpChallenge = require('../models/OtpChallenge');
+const College = require('../models/College');
 const { protect } = require('../middleware/auth');
+const {
+  normalizeIndianPhone,
+  generateNumericOtp,
+  hashOtp,
+  verifyOtpHash,
+  sendOtpSms
+} = require('../services/sms.service');
+
+const VALID_ROLES = ['STUDENT', 'TEACHER', 'COLLEGE_ADMIN', 'SUPER_ADMIN'];
+const OTP_EXPIRY_MS = 5 * 60 * 1000;
+const OTP_RESEND_COOLDOWN_MS = 30 * 1000;
+const OTP_RATE_WINDOW_MS = 15 * 60 * 1000;
+const OTP_MAX_SENDS_PER_WINDOW = 5;
+
+let userIndexesVerified = false;
+async function ensureSparseUserIndexes() {
+  if (userIndexesVerified) return;
+  try {
+    const indexes = await User.collection.indexes();
+    const emailIdx = indexes.find((idx) => idx.name === 'email_1');
+    if (emailIdx && !emailIdx.sparse) {
+      await User.collection.dropIndex('email_1');
+    }
+    await User.syncIndexes();
+    userIndexesVerified = true;
+  } catch (err) {
+    // Non-fatal; log sanitized note for operator visibility
+    console.warn('[Auth] Deferred sparse index verification notice:', err.message);
+  }
+}
 
 function formatAuthUser(user, collegeOverride = {}) {
+  const cleanName = typeof user.name === 'string' ? user.name.trim() : '';
   return {
     id: user._id,
-    name: user.name,
-    email: user.email,
+    name: cleanName || 'Pharm.D Scholar',
+    email: user.email || '',
+    phone: user.phone || '',
+    phoneVerified: Boolean(user.phoneVerified),
+    authProvider: user.authProvider || 'PASSWORD',
+    needsProfileSetup: !cleanName || cleanName === 'Pharm.D Scholar',
     role: user.role,
     collegeId: collegeOverride.collegeId || user.collegeId,
     collegeName: collegeOverride.collegeName || user.collegeName,
@@ -26,27 +63,335 @@ function formatAuthUser(user, collegeOverride = {}) {
   };
 }
 
+async function resolveCollegeMeta(collegeId) {
+  if (!collegeId) return null;
+  const targetCollege = await College.findOne({
+    $or: [{ collegeId }, { slug: collegeId }]
+  });
+  if (!targetCollege) return null;
+  return {
+    collegeId: targetCollege.collegeId,
+    collegeName: targetCollege.name
+  };
+}
+
 const generateToken = (id) => {
   return jwt.sign({ id }, process.env.JWT_SECRET || 'pharmd_jwt_secret', {
     expiresIn: '30d'
   });
 };
 
+// @route   POST /api/auth/otp/send
+// @desc    Send a 6-digit OTP to an Indian mobile number for unified login or account creation
+router.post('/otp/send', async (req, res) => {
+  try {
+    const parsed = normalizeIndianPhone(req.body?.phone);
+    if (!parsed.valid) {
+      return res.status(400).json({ success: false, message: parsed.error });
+    }
+
+    const requestedRole = VALID_ROLES.includes(req.body?.role) ? req.body.role : 'STUDENT';
+    const now = new Date();
+
+    const latestChallenge = await OtpChallenge.findOne({ phone: parsed.e164 }).sort({ createdAt: -1 });
+    let nextSendCount = 1;
+    let nextWindowStart = now;
+
+    if (latestChallenge) {
+      if (!latestChallenge.consumedAt && latestChallenge.resendAvailableAt > now) {
+        const waitSec = Math.ceil((latestChallenge.resendAvailableAt.getTime() - now.getTime()) / 1000);
+        return res.status(429).json({
+          success: false,
+          message: `Please wait ${waitSec}s before requesting a new OTP.`,
+          retryAfterSeconds: waitSec
+        });
+      }
+
+      const windowElapsed = now.getTime() - new Date(latestChallenge.windowStartAt || latestChallenge.createdAt).getTime();
+      if (windowElapsed < OTP_RATE_WINDOW_MS) {
+        if ((latestChallenge.sendCount || 1) >= OTP_MAX_SENDS_PER_WINDOW) {
+          return res.status(429).json({
+            success: false,
+            message: 'Too many OTP requests for this mobile number. Please try again in 15 minutes.',
+            retryAfterSeconds: Math.ceil((OTP_RATE_WINDOW_MS - windowElapsed) / 1000)
+          });
+        }
+        nextSendCount = (latestChallenge.sendCount || 1) + 1;
+        nextWindowStart = latestChallenge.windowStartAt || latestChallenge.createdAt;
+      }
+    }
+
+    const otp = generateNumericOtp(6);
+    const otpHash = hashOtp(parsed.e164, otp);
+    const expiryMinutes = Math.round(OTP_EXPIRY_MS / 60000);
+
+    const smsResult = await sendOtpSms({
+      phone: parsed.e164,
+      local10: parsed.local10,
+      otp,
+      expiryMinutes
+    });
+
+    await OtpChallenge.updateMany(
+      { phone: parsed.e164, consumedAt: null },
+      { $set: { consumedAt: now } }
+    );
+
+    await OtpChallenge.create({
+      phone: parsed.e164,
+      role: requestedRole,
+      otpHash,
+      expiresAt: new Date(now.getTime() + OTP_EXPIRY_MS),
+      resendAvailableAt: new Date(now.getTime() + OTP_RESEND_COOLDOWN_MS),
+      attempts: 0,
+      maxAttempts: 5,
+      sendCount: nextSendCount,
+      windowStartAt: nextWindowStart
+    });
+
+    return res.json({
+      success: true,
+      phone: parsed.e164,
+      maskedPhone: parsed.masked,
+      expiresInSeconds: Math.round(OTP_EXPIRY_MS / 1000),
+      resendAfterSeconds: Math.round(OTP_RESEND_COOLDOWN_MS / 1000),
+      deliveryChannel: smsResult.channel,
+      ...(smsResult.previewOtp ? { devOtpPreview: smsResult.previewOtp } : {})
+    });
+  } catch (error) {
+    console.error('[Auth OTP Send Error]:', error.message);
+    return res.status(500).json({ success: false, message: error.message || 'Unable to send OTP right now.' });
+  }
+});
+
+// @route   POST /api/auth/otp/verify
+// @desc    Verify OTP and either log in existing user or create a new verified student user in the same flow
+router.post('/otp/verify', async (req, res) => {
+  try {
+    const parsed = normalizeIndianPhone(req.body?.phone);
+    if (!parsed.valid) {
+      return res.status(400).json({ success: false, message: parsed.error });
+    }
+
+    const cleanOtp = String(req.body?.otp || '').replace(/\D/g, '');
+    if (!/^\d{6}$/.test(cleanOtp)) {
+      return res.status(400).json({ success: false, message: 'Enter the 6-digit OTP code sent to your mobile number.' });
+    }
+
+    const now = new Date();
+    const challenge = await OtpChallenge.findOne({ phone: parsed.e164, consumedAt: null }).sort({ createdAt: -1 });
+    if (!challenge || challenge.expiresAt <= now) {
+      return res.status(400).json({ success: false, message: 'OTP has expired or was not requested. Please request a new code.' });
+    }
+
+    if ((challenge.attempts || 0) >= (challenge.maxAttempts || 5)) {
+      return res.status(429).json({ success: false, message: 'Too many invalid OTP attempts. Please request a new OTP.' });
+    }
+
+    const isValid = verifyOtpHash(parsed.e164, cleanOtp, challenge.otpHash);
+    if (!isValid) {
+      await OtpChallenge.updateOne({ _id: challenge._id }, { $inc: { attempts: 1 } });
+      const remaining = Math.max(0, (challenge.maxAttempts || 5) - ((challenge.attempts || 0) + 1));
+      return res.status(401).json({
+        success: false,
+        message: remaining > 0
+          ? `Incorrect OTP. ${remaining} attempt${remaining === 1 ? '' : 's'} remaining.`
+          : 'Incorrect OTP. Maximum attempts reached; request a new OTP.'
+      });
+    }
+
+    const consumed = await OtpChallenge.findOneAndUpdate(
+      { _id: challenge._id, consumedAt: null },
+      { $set: { consumedAt: now } },
+      { new: true }
+    );
+    if (!consumed) {
+      return res.status(409).json({ success: false, message: 'This OTP code was already used. Request a new code.' });
+    }
+
+    const requestedRole = VALID_ROLES.includes(req.body?.role) ? req.body.role : 'STUDENT';
+    const { collegeId, name, email, program } = req.body || {};
+    const collegeOverride = requestedRole !== 'SUPER_ADMIN' ? await resolveCollegeMeta(collegeId) : null;
+
+    await ensureSparseUserIndexes();
+
+    const existingUser = await User.findOne({ phone: parsed.e164 });
+    if (existingUser) {
+      const roleAllowed =
+        existingUser.role === requestedRole ||
+        (requestedRole === 'TEACHER' && existingUser.role === 'COLLEGE_ADMIN') ||
+        (requestedRole === 'COLLEGE_ADMIN' && existingUser.role === 'TEACHER');
+
+      if (!roleAllowed) {
+        return res.status(403).json({
+          success: false,
+          message: `This mobile number is registered under the ${existingUser.role} portal. Switch portal tab to continue.`
+        });
+      }
+
+      existingUser.phoneVerified = true;
+      existingUser.lastLoginAt = now;
+      if (existingUser.authProvider === 'PASSWORD') {
+        existingUser.authProvider = 'HYBRID';
+      }
+      await existingUser.save();
+
+      const token = generateToken(existingUser._id);
+      const formatted = formatAuthUser(existingUser, collegeOverride || {});
+      return res.json({
+        success: true,
+        isNewUser: false,
+        needsProfileSetup: formatted.needsProfileSetup,
+        token,
+        user: formatted
+      });
+    }
+
+    if (requestedRole !== 'STUDENT') {
+      return res.status(403).json({
+        success: false,
+        message: 'No faculty or admin account is linked to this mobile number. Switch to Student to create a new learner account.'
+      });
+    }
+
+    const cleanName = typeof name === 'string' ? name.trim().slice(0, 80) : '';
+    const cleanEmail = typeof email === 'string' && email.trim() ? email.trim().toLowerCase() : undefined;
+
+    if (cleanEmail) {
+      const emailOwner = await User.findOne({ email: cleanEmail });
+      if (emailOwner) {
+        return res.status(400).json({
+          success: false,
+          message: 'An account with this email already exists. Please use a different email or log in with email.'
+        });
+      }
+    }
+
+    const createPayload = {
+      name: cleanName || 'Pharm.D Scholar',
+      ...(cleanEmail ? { email: cleanEmail } : {}),
+      phone: parsed.e164,
+      phoneVerified: true,
+      authProvider: 'MOBILE_OTP',
+      lastLoginAt: now,
+      role: 'STUDENT',
+      collegeId: collegeOverride?.collegeId || collegeId || 'col-manipal',
+      collegeName: collegeOverride?.collegeName || 'Manipal College of Pharmaceutical Sciences',
+      department: 'Department of Pharmacy Practice',
+      degreeProgram: program === 'PHARM_D_PB' ? 'Pharm.D Post-Baccalaureate' : 'Pharm.D (Doctor of Pharmacy)',
+      academicYear: '4th Year (Clinical Clerkship)',
+      batchName: 'Pharm.D Cohort 2022-28'
+    };
+
+    const newUser = await User.create(createPayload);
+    const token = generateToken(newUser._id);
+    const formatted = formatAuthUser(newUser);
+
+    return res.status(201).json({
+      success: true,
+      isNewUser: true,
+      needsProfileSetup: !cleanName,
+      token,
+      user: formatted
+    });
+  } catch (error) {
+    console.error('[Auth OTP Verify Error]:', error.message);
+    return res.status(500).json({ success: false, message: error.message || 'Verification failed. Please try again.' });
+  }
+});
+
+// @route   PATCH /api/auth/profile
+// @desc    Complete or update authenticated user's profile after mobile OTP onboarding
+router.patch('/profile', protect, async (req, res) => {
+  try {
+    const user = await User.findById(req.user._id);
+    if (!user) {
+      return res.status(404).json({ success: false, message: 'User account not found.' });
+    }
+
+    const { name, email, collegeId, academicYear, degreeProgram } = req.body || {};
+
+    if (typeof name === 'string' && name.trim()) {
+      user.name = name.trim().slice(0, 80);
+    }
+
+    if (typeof email === 'string' && email.trim()) {
+      const normalizedEmail = email.trim().toLowerCase();
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizedEmail)) {
+        return res.status(400).json({ success: false, message: 'Please enter a valid email address.' });
+      }
+      if (normalizedEmail !== user.email) {
+        const conflict = await User.findOne({ email: normalizedEmail, _id: { $ne: user._id } });
+        if (conflict) {
+          return res.status(400).json({ success: false, message: 'That email address is already linked to another account.' });
+        }
+        user.email = normalizedEmail;
+      }
+    }
+
+    if (collegeId && user.role !== 'SUPER_ADMIN') {
+      const resolved = await resolveCollegeMeta(collegeId);
+      if (resolved) {
+        user.collegeId = resolved.collegeId;
+        user.collegeName = resolved.collegeName;
+      }
+    }
+
+    if (typeof academicYear === 'string' && academicYear.trim()) {
+      user.academicYear = academicYear.trim().slice(0, 60);
+    }
+
+    if (typeof degreeProgram === 'string' && degreeProgram.trim()) {
+      user.degreeProgram = degreeProgram.trim().slice(0, 80);
+    }
+
+    await user.save();
+    return res.json({
+      success: true,
+      user: formatAuthUser(user)
+    });
+  } catch (error) {
+    return res.status(500).json({ success: false, message: error.message || 'Unable to update profile.' });
+  }
+});
+
 // @route   POST /api/auth/register
-// @desc    Register a new Pharm.D user (Student, Teacher, Super Admin)
+// @desc    Register a new Pharm.D user with email & password
 router.post('/register', async (req, res) => {
   try {
-    const { name, email, password, role, collegeId, collegeName, department, degreeProgram, academicYear, batchName } = req.body;
+    const { name, email, password, phone, role, collegeId, collegeName, department, degreeProgram, academicYear, batchName } = req.body;
 
-    const userExists = await User.findOne({ email });
+    if (!name || !email || !password) {
+      return res.status(400).json({ success: false, message: 'Name, email, and password are required.' });
+    }
+
+    const cleanEmail = String(email).trim().toLowerCase();
+    const userExists = await User.findOne({ email: cleanEmail });
     if (userExists) {
       return res.status(400).json({ success: false, message: 'User with this email already exists' });
     }
 
+    let normalizedPhone;
+    if (phone) {
+      const parsedPhone = normalizeIndianPhone(phone);
+      if (!parsedPhone.valid) {
+        return res.status(400).json({ success: false, message: parsedPhone.error });
+      }
+      const phoneOwner = await User.findOne({ phone: parsedPhone.e164 });
+      if (phoneOwner) {
+        return res.status(400).json({ success: false, message: 'User with this mobile number already exists' });
+      }
+      normalizedPhone = parsedPhone.e164;
+    }
+
+    await ensureSparseUserIndexes();
+
     const user = await User.create({
-      name,
-      email,
+      name: String(name).trim(),
+      email: cleanEmail,
+      ...(normalizedPhone ? { phone: normalizedPhone } : {}),
       password,
+      authProvider: 'PASSWORD',
       role: role || 'STUDENT',
       collegeId: collegeId || 'col-manipal',
       collegeName: collegeName || 'Manipal College of Pharmaceutical Sciences',
@@ -69,7 +414,7 @@ router.post('/register', async (req, res) => {
 });
 
 // @route   POST /api/auth/login
-// @desc    Authenticate user & get token
+// @desc    Authenticate user with email & password & get token
 router.post('/login', async (req, res) => {
   try {
     const { email, password, role, collegeId } = req.body;
@@ -95,6 +440,13 @@ router.post('/login', async (req, res) => {
       return res.status(401).json({ success: false, message: 'Invalid credentials. User not found.' });
     }
 
+    if (!user.password) {
+      return res.status(401).json({
+        success: false,
+        message: 'This account uses Mobile OTP sign-in. Switch to the Mobile OTP tab to log in.'
+      });
+    }
+
     const isMatch = await user.matchPassword(password);
     if (!isMatch) {
       return res.status(401).json({ success: false, message: 'Invalid credentials. Password incorrect.' });
@@ -104,13 +456,10 @@ router.post('/login', async (req, res) => {
     let userCollegeName = user.collegeName;
 
     if (collegeId && role !== 'SUPER_ADMIN') {
-      const College = require('../models/College');
-      const targetCollege = await College.findOne({
-        $or: [{ collegeId }, { slug: collegeId }]
-      });
+      const targetCollege = await resolveCollegeMeta(collegeId);
       if (targetCollege) {
         userCollegeId = targetCollege.collegeId;
-        userCollegeName = targetCollege.name;
+        userCollegeName = targetCollege.collegeName;
       }
     }
 

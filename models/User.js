@@ -5,19 +5,38 @@ const userSchema = new mongoose.Schema(
   {
     name: {
       type: String,
-      required: true,
-      trim: true
+      trim: true,
+      default: 'Pharm.D Scholar'
     },
     email: {
       type: String,
-      required: true,
       unique: true,
+      sparse: true,
       lowercase: true,
       trim: true
     },
+    phone: {
+      type: String,
+      unique: true,
+      sparse: true,
+      trim: true
+    },
+    phoneVerified: {
+      type: Boolean,
+      default: false
+    },
+    authProvider: {
+      type: String,
+      enum: ['PASSWORD', 'MOBILE_OTP', 'HYBRID'],
+      default: 'PASSWORD'
+    },
+    lastLoginAt: {
+      type: Date,
+      default: null
+    },
     password: {
       type: String,
-      required: true
+      required: false
     },
     role: {
       type: String,
@@ -90,12 +109,13 @@ const userSchema = new mongoose.Schema(
 
 // Password comparison helper
 userSchema.methods.matchPassword = async function (enteredPassword) {
+  if (!this.password || !enteredPassword) return false;
   return await bcrypt.compare(enteredPassword, this.password);
 };
 
 // Auto-hash password before saving
 userSchema.pre('save', async function () {
-  if (!this.isModified('password')) {
+  if (!this.password || !this.isModified('password')) {
     return;
   }
   const salt = await bcrypt.genSalt(10);
