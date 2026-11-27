@@ -6,6 +6,26 @@ const CustomDrugSuggestion = require('../models/CustomDrugSuggestion');
 const AuditLog = require('../models/AuditLog');
 const { protect } = require('../middleware/auth');
 
+function requireClinicalPremium(req, res, next) {
+  const user = req.user;
+  if (!user) {
+    return res.status(401).json({ success: false, message: 'Authentication required' });
+  }
+  if (['TEACHER', 'COLLEGE_ADMIN', 'SUPER_ADMIN'].includes(user.role)) {
+    return next();
+  }
+  const notExpired =
+    !user.subscriptionExpiresAt || new Date(user.subscriptionExpiresAt).getTime() > Date.now();
+  if (user.isPremium && notExpired) {
+    return next();
+  }
+  return res.status(402).json({
+    success: false,
+    code: 'PREMIUM_REQUIRED',
+    message: 'Clinical Cases, Case Logbook & Bedside Guide require an active Clinical Premium subscription.'
+  });
+}
+
 // Helper: Mask patient name & IP/OP number for list cards and anonymised summaries
 function maskName(name = '') {
   const clean = String(name || '').trim();
@@ -77,6 +97,7 @@ function serializeRecordSummary(doc) {
 // Student & Faculty Case Documentation Endpoints (/api/cases/records/*)
 // IMPORTANT: Placed BEFORE '/:id' so Express matches static paths first.
 // ===========================================================================
+router.use('/records', protect, requireClinicalPremium);
 
 // @route   GET /api/cases/records
 // @desc    Get case documentation records scoped by role

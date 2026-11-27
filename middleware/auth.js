@@ -11,6 +11,9 @@ const protect = async (req, res, next) => {
       }
       const decoded = jwt.verify(token, process.env.JWT_SECRET || 'pharmd_jwt_secret');
       req.user = await User.findById(decoded.id).select('-password');
+      if (!req.user) {
+        return res.status(401).json({ success: false, message: 'Not authorized, account not found. Please sign in again.' });
+      }
       return next();
     } catch (error) {
       return res.status(401).json({ success: false, message: 'Not authorized, token validation failed' });

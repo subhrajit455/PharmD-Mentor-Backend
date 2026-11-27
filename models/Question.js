@@ -38,6 +38,10 @@ const questionSchema = new mongoose.Schema(
       type: String,
       required: true
     },
+    yearName: {
+      type: String,
+      index: true
+    },
     topicTitle: {
       type: String,
       required: true

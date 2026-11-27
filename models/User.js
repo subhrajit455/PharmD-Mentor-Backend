@@ -59,6 +59,28 @@ const userSchema = new mongoose.Schema(
     avatarUrl: {
       type: String,
       default: ''
+    },
+    isPremium: {
+      type: Boolean,
+      default: false
+    },
+    subscriptionPlan: {
+      type: String,
+      enum: ['FREE', 'CLINICAL_MONTHLY', 'CLINICAL_ANNUAL', 'INSTITUTIONAL'],
+      default: 'FREE'
+    },
+    subscriptionStatus: {
+      type: String,
+      enum: ['INACTIVE', 'ACTIVE', 'EXPIRED', 'PENDING'],
+      default: 'INACTIVE'
+    },
+    subscriptionExpiresAt: {
+      type: Date,
+      default: null
+    },
+    lastPaymentOrderId: {
+      type: String,
+      default: ''
     }
   },
   {

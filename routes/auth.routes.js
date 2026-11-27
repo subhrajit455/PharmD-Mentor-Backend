@@ -4,6 +4,28 @@ const jwt = require('jsonwebtoken');
 const User = require('../models/User');
 const { protect } = require('../middleware/auth');
 
+function formatAuthUser(user, collegeOverride = {}) {
+  return {
+    id: user._id,
+    name: user.name,
+    email: user.email,
+    role: user.role,
+    collegeId: collegeOverride.collegeId || user.collegeId,
+    collegeName: collegeOverride.collegeName || user.collegeName,
+    department: user.department,
+    degreeProgram: user.degreeProgram,
+    academicYear: user.academicYear,
+    batchName: user.batchName,
+    streakDays: user.streakDays,
+    xpPoints: user.xpPoints,
+    avatarUrl: user.avatarUrl,
+    isPremium: Boolean(user.isPremium),
+    subscriptionPlan: user.subscriptionPlan || 'FREE',
+    subscriptionStatus: user.subscriptionStatus || 'INACTIVE',
+    subscriptionExpiresAt: user.subscriptionExpiresAt || null
+  };
+}
+
 const generateToken = (id) => {
   return jwt.sign({ id }, process.env.JWT_SECRET || 'pharmd_jwt_secret', {
     expiresIn: '30d'
@@ -39,21 +61,7 @@ router.post('/register', async (req, res) => {
     res.status(201).json({
       success: true,
       token,
-      user: {
-        id: user._id,
-        name: user.name,
-        email: user.email,
-        role: user.role,
-        collegeId: user.collegeId,
-        collegeName: user.collegeName,
-        department: user.department,
-        degreeProgram: user.degreeProgram,
-        academicYear: user.academicYear,
-        batchName: user.batchName,
-        streakDays: user.streakDays,
-        xpPoints: user.xpPoints,
-        avatarUrl: user.avatarUrl
-      }
+      user: formatAuthUser(user)
     });
   } catch (error) {
     res.status(500).json({ success: false, message: error.message });
@@ -111,21 +119,10 @@ router.post('/login', async (req, res) => {
     res.json({
       success: true,
       token,
-      user: {
-        id: user._id,
-        name: user.name,
-        email: user.email,
-        role: user.role,
+      user: formatAuthUser(user, {
         collegeId: userCollegeId,
-        collegeName: userCollegeName,
-        department: user.department,
-        degreeProgram: user.degreeProgram,
-        academicYear: user.academicYear,
-        batchName: user.batchName,
-        streakDays: user.streakDays,
-        xpPoints: user.xpPoints,
-        avatarUrl: user.avatarUrl
-      }
+        collegeName: userCollegeName
+      })
     });
   } catch (error) {
     res.status(500).json({ success: false, message: error.message });

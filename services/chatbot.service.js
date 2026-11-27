@@ -702,35 +702,6 @@ function getChatbotMenu() {
           'What are the 10 questions of the Naranjo adverse event scale?',
           'How do I report a suspected ADR on the PvPI form?'
         ]
-      },
-      {
-        id: 'curriculum',
-        title: 'PCI Pharm.D 6-Year Syllabus',
-        icon: 'BookOpen',
-        color: '#006354',
-        bg: '#edf7f4',
-        badge: 'National Standards',
-        description: 'Review subjects, clinical rotations, exam blueprints, and textbook citations from Year 1 to 6.',
-        presetPrompts: [
-          'What are the core subjects in 4th Year Pharm.D?',
-          'Explain the 6th Year Pharm.D Hospital Clerkship requirements',
-          'Recommended textbooks for Pharmacotherapeutics I, II, and III'
-        ]
-      },
-      {
-        id: 'quiz',
-        title: 'Clinical Viva & Rapid Quiz',
-        icon: 'Zap',
-        color: '#d97706',
-        bg: '#fffbeb',
-        badge: 'Self-Assessment',
-        description: 'Test your clinical pharmacy reflexes with spontaneous bedside case vignettes and rationales.',
-        presetPrompts: [
-          'Quiz me on Cardiology Pharmacotherapy',
-          'Quiz me on Antimicrobial Stewardship & Renal Dosing',
-          'Quiz me on Emergency Antidotes',
-          'Quiz me on Drug Interactions in Critical Care'
-        ]
       }
     ],
     quickChips: [
