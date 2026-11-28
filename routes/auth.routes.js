@@ -85,12 +85,19 @@ const generateToken = (id) => {
 // @desc    Send a 6-digit OTP to an Indian mobile number for unified login or account creation
 router.post('/otp/send', async (req, res) => {
   try {
+    const requestedRole = VALID_ROLES.includes(req.body?.role) ? req.body.role : 'STUDENT';
+    if (requestedRole === 'SUPER_ADMIN') {
+      return res.status(403).json({
+        success: false,
+        message: 'Mobile OTP is only enabled for Student and Faculty portals. Please sign in with email and password.'
+      });
+    }
+
     const parsed = normalizeIndianPhone(req.body?.phone);
     if (!parsed.valid) {
       return res.status(400).json({ success: false, message: parsed.error });
     }
 
-    const requestedRole = VALID_ROLES.includes(req.body?.role) ? req.body.role : 'STUDENT';
     const now = new Date();
 
     const latestChallenge = await OtpChallenge.findOne({ phone: parsed.e164 }).sort({ createdAt: -1 });
@@ -168,6 +175,14 @@ router.post('/otp/send', async (req, res) => {
 // @desc    Verify OTP and either log in existing user or create a new verified student user in the same flow
 router.post('/otp/verify', async (req, res) => {
   try {
+    const requestedRole = VALID_ROLES.includes(req.body?.role) ? req.body.role : 'STUDENT';
+    if (requestedRole === 'SUPER_ADMIN') {
+      return res.status(403).json({
+        success: false,
+        message: 'Mobile OTP is only enabled for Student and Faculty portals. Please sign in with email and password.'
+      });
+    }
+
     const parsed = normalizeIndianPhone(req.body?.phone);
     if (!parsed.valid) {
       return res.status(400).json({ success: false, message: parsed.error });
@@ -209,14 +224,20 @@ router.post('/otp/verify', async (req, res) => {
       return res.status(409).json({ success: false, message: 'This OTP code was already used. Request a new code.' });
     }
 
-    const requestedRole = VALID_ROLES.includes(req.body?.role) ? req.body.role : 'STUDENT';
     const { collegeId, name, email, program } = req.body || {};
-    const collegeOverride = requestedRole !== 'SUPER_ADMIN' ? await resolveCollegeMeta(collegeId) : null;
+    const collegeOverride = await resolveCollegeMeta(collegeId);
 
     await ensureSparseUserIndexes();
 
     const existingUser = await User.findOne({ phone: parsed.e164 });
     if (existingUser) {
+      if (existingUser.role === 'SUPER_ADMIN') {
+        return res.status(403).json({
+          success: false,
+          message: 'Admin accounts must sign in using email and password.'
+        });
+      }
+
       const roleAllowed =
         existingUser.role === requestedRole ||
         (requestedRole === 'TEACHER' && existingUser.role === 'COLLEGE_ADMIN') ||
