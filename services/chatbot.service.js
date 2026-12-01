@@ -660,21 +660,6 @@ function getChatbotMenu() {
         ]
       },
       {
-        id: 'soap',
-        title: 'SOAP Note & Case Workup',
-        icon: 'FileText',
-        color: '#052c52',
-        bg: '#ebf1f9',
-        badge: 'Ward Rounds',
-        description: 'Generate structured Subjective, Objective, Assessment (DTPs), and Plan notes for hospital cases.',
-        presetPrompts: [
-          'Generate SOAP note for Acute Decompensated Heart Failure',
-          'Generate SOAP note for Acute Exacerbation of COPD',
-          'Generate SOAP note for Community Acquired Pneumonia',
-          'Generate SOAP note for Diabetic Ketoacidosis'
-        ]
-      },
-      {
         id: 'toxicology',
         title: 'Emergency Antidotes & Tox',
         icon: 'Stethoscope',

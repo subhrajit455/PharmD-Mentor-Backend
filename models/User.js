@@ -79,6 +79,10 @@ const userSchema = new mongoose.Schema(
       type: String,
       default: ''
     },
+    avatarFileId: {
+      type: String,
+      default: ''
+    },
     isPremium: {
       type: Boolean,
       default: false

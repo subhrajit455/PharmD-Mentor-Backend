@@ -12,6 +12,19 @@ const {
   verifyOtpHash,
   sendOtpSms
 } = require('../services/sms.service');
+const {
+  uploadProfileImageToVaisBucket,
+  deleteFileFromVaisBucket
+} = require('../services/vaisBucket.service');
+
+const MAX_AVATAR_BYTES = 5 * 1024 * 1024;
+const ALLOWED_AVATAR_MIME_TYPES = new Set([
+  'image/png',
+  'image/jpeg',
+  'image/jpg',
+  'image/webp',
+  'image/gif'
+]);
 
 const VALID_ROLES = ['STUDENT', 'TEACHER', 'COLLEGE_ADMIN', 'SUPER_ADMIN'];
 const OTP_EXPIRY_MS = 5 * 60 * 1000;
@@ -373,6 +386,104 @@ router.patch('/profile', protect, async (req, res) => {
     });
   } catch (error) {
     return res.status(500).json({ success: false, message: error.message || 'Unable to update profile.' });
+  }
+});
+
+// @route   POST /api/auth/avatar
+// @desc    Upload profile image to VaisBucket and save avatarUrl on authenticated user
+router.post('/avatar', protect, async (req, res) => {
+  try {
+    const user = await User.findById(req.user._id);
+    if (!user) {
+      return res.status(404).json({ success: false, message: 'User account not found.' });
+    }
+
+    const { dataUrl, fileName, mimeType } = req.body || {};
+    if (typeof dataUrl !== 'string' || !dataUrl.startsWith('data:image/')) {
+      return res.status(400).json({ success: false, message: 'Please provide a valid image file.' });
+    }
+
+    const match = dataUrl.match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/);
+    if (!match) {
+      return res.status(400).json({ success: false, message: 'Invalid image data format.' });
+    }
+
+    const detectedMime = (mimeType || match[1]).toLowerCase();
+    if (!ALLOWED_AVATAR_MIME_TYPES.has(detectedMime)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Unsupported image format. Please upload a PNG, JPG, WEBP, or GIF image.'
+      });
+    }
+
+    const buffer = Buffer.from(match[2], 'base64');
+    if (!buffer.length || buffer.length > MAX_AVATAR_BYTES) {
+      return res.status(400).json({
+        success: false,
+        message: 'Profile image must be under 5 MB.'
+      });
+    }
+
+    const uploaded = await uploadProfileImageToVaisBucket({
+      buffer,
+      fileName: typeof fileName === 'string' && fileName.trim() ? fileName.trim() : `avatar-${user._id}.png`,
+      mimeType: detectedMime
+    });
+
+    const previousFileId = user.avatarFileId;
+    user.avatarUrl = uploaded.fileUrl;
+    user.avatarFileId = uploaded.fileId || '';
+    await user.save();
+
+    if (previousFileId && previousFileId !== user.avatarFileId) {
+      deleteFileFromVaisBucket(previousFileId);
+    }
+
+    return res.json({
+      success: true,
+      user: formatAuthUser(user),
+      upload: {
+        fileId: uploaded.fileId,
+        fileUrl: uploaded.fileUrl,
+        formattedSize: uploaded.formattedSize
+      }
+    });
+  } catch (error) {
+    const status = error.statusCode || 500;
+    return res.status(status).json({
+      success: false,
+      message: error.message || 'Unable to upload profile image.'
+    });
+  }
+});
+
+// @route   DELETE /api/auth/avatar
+// @desc    Remove authenticated user's profile image
+router.delete('/avatar', protect, async (req, res) => {
+  try {
+    const user = await User.findById(req.user._id);
+    if (!user) {
+      return res.status(404).json({ success: false, message: 'User account not found.' });
+    }
+
+    const previousFileId = user.avatarFileId;
+    user.avatarUrl = '';
+    user.avatarFileId = '';
+    await user.save();
+
+    if (previousFileId) {
+      deleteFileFromVaisBucket(previousFileId);
+    }
+
+    return res.json({
+      success: true,
+      user: formatAuthUser(user)
+    });
+  } catch (error) {
+    return res.status(500).json({
+      success: false,
+      message: error.message || 'Unable to remove profile image.'
+    });
   }
 });
 
