@@ -4,7 +4,8 @@ const jwt = require('jsonwebtoken');
 const User = require('../models/User');
 const OtpChallenge = require('../models/OtpChallenge');
 const College = require('../models/College');
-const { protect } = require('../middleware/auth');
+const AuditLog = require('../models/AuditLog');
+const { protect, authorize } = require('../middleware/auth');
 const {
   normalizeIndianPhone,
   generateNumericOtp,
@@ -72,7 +73,10 @@ function formatAuthUser(user, collegeOverride = {}) {
     isPremium: Boolean(user.isPremium),
     subscriptionPlan: user.subscriptionPlan || 'FREE',
     subscriptionStatus: user.subscriptionStatus || 'INACTIVE',
-    subscriptionExpiresAt: user.subscriptionExpiresAt || null
+    subscriptionExpiresAt: user.subscriptionExpiresAt || null,
+    approvalStatus: user.approvalStatus || 'APPROVED',
+    rejectionReason: user.rejectionReason || '',
+    createdAt: user.createdAt || null
   };
 }
 
@@ -497,6 +501,18 @@ router.post('/register', async (req, res) => {
       return res.status(400).json({ success: false, message: 'Name, email, and password are required.' });
     }
 
+    if (String(password).length < 6) {
+      return res.status(400).json({ success: false, message: 'Password must be at least 6 characters.' });
+    }
+
+    const requestedRole = role === 'TEACHER' ? 'TEACHER' : 'STUDENT';
+    if (role && !['STUDENT', 'TEACHER'].includes(role)) {
+      return res.status(403).json({
+        success: false,
+        message: 'Self-registration is only available for Student and Faculty accounts.'
+      });
+    }
+
     const cleanEmail = String(email).trim().toLowerCase();
     const userExists = await User.findOne({ email: cleanEmail });
     if (userExists) {
@@ -518,25 +534,50 @@ router.post('/register', async (req, res) => {
 
     await ensureSparseUserIndexes();
 
+    const resolvedCollege = await resolveCollegeMeta(collegeId);
+    const isFaculty = requestedRole === 'TEACHER';
+
     const user = await User.create({
-      name: String(name).trim(),
+      name: String(name).trim().slice(0, 80),
       email: cleanEmail,
       ...(normalizedPhone ? { phone: normalizedPhone } : {}),
       password,
       authProvider: 'PASSWORD',
-      role: role || 'STUDENT',
-      collegeId: collegeId || 'col-manipal',
-      collegeName: collegeName || 'Manipal College of Pharmaceutical Sciences',
+      role: requestedRole,
+      approvalStatus: isFaculty ? 'PENDING' : 'APPROVED',
+      collegeId: resolvedCollege?.collegeId || collegeId || 'col-manipal',
+      collegeName: resolvedCollege?.collegeName || collegeName || 'Manipal College of Pharmaceutical Sciences',
       department: department || 'Department of Pharmacy Practice',
       degreeProgram: degreeProgram || 'Pharm.D (Doctor of Pharmacy)',
-      academicYear: academicYear || '4th Year (Clinical Clerkship)',
-      batchName: batchName || 'Pharm.D Cohort 2022-28'
+      academicYear: isFaculty ? 'Faculty Mentor' : academicYear || '4th Year (Clinical Clerkship)',
+      batchName: isFaculty ? 'Academic Faculty' : batchName || 'Pharm.D Cohort 2022-28'
     });
+
+    if (isFaculty) {
+      AuditLog.create({
+        collegeId: user.collegeId,
+        actorId: String(user._id),
+        actorName: user.name,
+        actorRole: user.role,
+        action: 'FACULTY_ACCOUNT_REQUESTED',
+        resourceType: 'User',
+        resourceId: String(user._id),
+        details: `Faculty registration pending Admin approval for ${user.email}`
+      }).catch(() => {});
+
+      return res.status(201).json({
+        success: true,
+        pendingApproval: true,
+        message: 'Faculty account created and sent to Admin for approval. You can sign in once approved.',
+        user: formatAuthUser(user)
+      });
+    }
 
     const token = generateToken(user._id);
 
     res.status(201).json({
       success: true,
+      pendingApproval: false,
       token,
       user: formatAuthUser(user)
     });
@@ -584,6 +625,24 @@ router.post('/login', async (req, res) => {
       return res.status(401).json({ success: false, message: 'Invalid credentials. Password incorrect.' });
     }
 
+    if (user.role === 'TEACHER' && user.approvalStatus === 'PENDING') {
+      return res.status(403).json({
+        success: false,
+        code: 'FACULTY_PENDING_APPROVAL',
+        message: 'Your faculty account is pending Admin approval. You will be able to sign in once an Admin approves your request.'
+      });
+    }
+
+    if (user.role === 'TEACHER' && user.approvalStatus === 'REJECTED') {
+      return res.status(403).json({
+        success: false,
+        code: 'FACULTY_REJECTED',
+        message: user.rejectionReason
+          ? `Your faculty account request was declined: ${user.rejectionReason}`
+          : 'Your faculty account request was declined by the Admin.'
+      });
+    }
+
     let userCollegeId = user.collegeId;
     let userCollegeName = user.collegeName;
 
@@ -620,6 +679,73 @@ router.get('/me', protect, async (req, res) => {
     });
   } catch (error) {
     res.status(500).json({ success: false, message: error.message });
+  }
+});
+
+// @route   GET /api/auth/faculty-requests
+// @desc    List faculty account approval requests for Admins
+router.get('/faculty-requests', protect, authorize('SUPER_ADMIN', 'COLLEGE_ADMIN'), async (req, res) => {
+  try {
+    const query = { role: 'TEACHER' };
+    if (req.user.role === 'COLLEGE_ADMIN' && req.user.collegeId) {
+      query.collegeId = req.user.collegeId;
+    }
+    if (req.query.status && ['PENDING', 'APPROVED', 'REJECTED'].includes(String(req.query.status).toUpperCase())) {
+      query.approvalStatus = String(req.query.status).toUpperCase();
+    }
+
+    const facultyUsers = await User.find(query).select('-password').sort({ createdAt: -1 }).lean();
+    return res.json({
+      success: true,
+      requests: facultyUsers.map((u) => formatAuthUser(u))
+    });
+  } catch (error) {
+    return res.status(500).json({ success: false, message: error.message });
+  }
+});
+
+// @route   PATCH /api/auth/faculty-requests/:userId
+// @desc    Approve or reject a pending faculty account request
+router.patch('/faculty-requests/:userId', protect, authorize('SUPER_ADMIN', 'COLLEGE_ADMIN'), async (req, res) => {
+  try {
+    const { action, rejectionReason } = req.body || {};
+    if (!['APPROVE', 'REJECT'].includes(action)) {
+      return res.status(400).json({ success: false, message: 'Action must be APPROVE or REJECT.' });
+    }
+
+    const target = await User.findById(req.params.userId);
+    if (!target || target.role !== 'TEACHER') {
+      return res.status(404).json({ success: false, message: 'Faculty account not found.' });
+    }
+
+    if (req.user.role === 'COLLEGE_ADMIN' && req.user.collegeId && target.collegeId !== req.user.collegeId) {
+      return res.status(403).json({ success: false, message: 'Cannot review faculty requests outside your institution.' });
+    }
+
+    target.approvalStatus = action === 'APPROVE' ? 'APPROVED' : 'REJECTED';
+    target.approvedBy = req.user.email || req.user.name || String(req.user._id);
+    target.approvedAt = new Date();
+    target.rejectionReason =
+      action === 'REJECT' && typeof rejectionReason === 'string' ? rejectionReason.trim().slice(0, 240) : '';
+    await target.save();
+
+    AuditLog.create({
+      collegeId: target.collegeId,
+      actorId: String(req.user._id),
+      actorName: req.user.name,
+      actorRole: req.user.role,
+      action: action === 'APPROVE' ? 'FACULTY_ACCOUNT_APPROVED' : 'FACULTY_ACCOUNT_REJECTED',
+      resourceType: 'User',
+      resourceId: String(target._id),
+      details: `${action === 'APPROVE' ? 'Approved' : 'Declined'} faculty account for ${target.email}`
+    }).catch(() => {});
+
+    return res.json({
+      success: true,
+      user: formatAuthUser(target)
+    });
+  } catch (error) {
+    return res.status(500).json({ success: false, message: error.message });
   }
 });
 

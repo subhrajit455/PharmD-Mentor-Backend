@@ -104,6 +104,23 @@ const userSchema = new mongoose.Schema(
     lastPaymentOrderId: {
       type: String,
       default: ''
+    },
+    approvalStatus: {
+      type: String,
+      enum: ['APPROVED', 'PENDING', 'REJECTED'],
+      default: 'APPROVED'
+    },
+    approvedBy: {
+      type: String,
+      default: ''
+    },
+    approvedAt: {
+      type: Date,
+      default: null
+    },
+    rejectionReason: {
+      type: String,
+      default: ''
     }
   },
   {

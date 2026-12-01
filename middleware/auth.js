@@ -14,6 +14,15 @@ const protect = async (req, res, next) => {
       if (!req.user) {
         return res.status(401).json({ success: false, message: 'Not authorized, account not found. Please sign in again.' });
       }
+      if (req.user.role === 'TEACHER' && req.user.approvalStatus && req.user.approvalStatus !== 'APPROVED') {
+        return res.status(403).json({
+          success: false,
+          message:
+            req.user.approvalStatus === 'REJECTED'
+              ? 'Your faculty account request was declined by the Admin.'
+              : 'Your faculty account is pending Admin approval.'
+        });
+      }
       return next();
     } catch (error) {
       return res.status(401).json({ success: false, message: 'Not authorized, token validation failed' });

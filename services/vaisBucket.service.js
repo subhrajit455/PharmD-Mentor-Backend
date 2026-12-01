@@ -1,8 +1,10 @@
 const VAIS_BUCKET_BASE_URL = 'https://apibucket.vais.co.in/api/v1/user';
+const DEFAULT_VAIS_BUCKET_API_KEY =
+  'fup_c2071568_e3b077b7f38fffa40bb1a02c6c5da4cf20b501bfccfe2e2648486ef5d497d676';
 
 function getVaisBucketConfig() {
   return {
-    apiKey: (process.env.VAIS_BUCKET_API_KEY || '').trim(),
+    apiKey: (process.env.VAIS_BUCKET_API_KEY || DEFAULT_VAIS_BUCKET_API_KEY).trim(),
     folderId: (process.env.VAIS_BUCKET_FOLDER_ID || '').trim() || null
   };
 }
