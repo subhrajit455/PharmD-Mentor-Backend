@@ -20,7 +20,6 @@ const seedDatabase = async () => {
   try {
     console.log('[Seed]: Connecting to MongoDB Atlas...');
     await mongoose.connect(process.env.MONGODB_URI, {
-      dbName: process.env.DB_NAME || 'pharmd_mentor',
       serverSelectionTimeoutMS: 15000
     });
     console.log('[Seed]: Successfully connected to database:', mongoose.connection.name);
@@ -46,8 +45,8 @@ const seedDatabase = async () => {
     const institutionalUsers = [
       {
         name: 'Dr. Rajeshwar Sen, Pharm.D, Ph.D',
-        email: 'director@pharmdmentor.edu',
-        password: 'Admin@PharmD2026',
+        email: 'pharmdmentor@gmail.com',
+        password: 'admin1234',
         role: 'SUPER_ADMIN',
         collegeId: 'col-manipal',
         collegeName: 'Central PCI Pharm.D Directorate',

@@ -19,7 +19,6 @@ const seedCollegesAndUsers = async () => {
 
   console.log('[Seed]: Connecting to MongoDB Atlas...');
   await mongoose.connect(process.env.MONGODB_URI, {
-    dbName: process.env.DB_NAME || 'pharmd_mentor',
     serverSelectionTimeoutMS: 20000
   });
   console.log(`[Seed]: Connected to database: ${mongoose.connection.name}`);
@@ -54,7 +53,7 @@ const seedCollegesAndUsers = async () => {
   // 2. Pre-hash credentials for fast bulk user provisioning
   console.log('[Seed]: Generating secure password hashes for institutional cadres...');
   const [adminHash, facultyHash, studentHash] = await Promise.all([
-    bcrypt.hash('Admin@PharmD2026', 10),
+    bcrypt.hash('admin1234', 10),
     bcrypt.hash('Faculty@PharmD2026', 10),
     bcrypt.hash('Student@PharmD2026', 10)
   ]);
@@ -62,11 +61,16 @@ const seedCollegesAndUsers = async () => {
   const userOps = [
     {
       updateOne: {
-        filter: { email: 'director@pharmdmentor.edu' },
+        filter: {
+          $or: [
+            { email: 'pharmdmentor@gmail.com' },
+            { email: 'director@pharmdmentor.edu' }
+          ]
+        },
         update: {
           $set: {
             name: 'Dr. Rajeshwar Sen, Pharm.D, Ph.D',
-            email: 'director@pharmdmentor.edu',
+            email: 'pharmdmentor@gmail.com',
             password: adminHash,
             role: 'SUPER_ADMIN',
             collegeId: 'col-manipal',
