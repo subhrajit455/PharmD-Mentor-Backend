@@ -596,18 +596,8 @@ router.post('/login', async (req, res) => {
       return res.status(400).json({ success: false, message: 'Please provide email and password' });
     }
 
-    // 1. Find by exact email
-    let user = await User.findOne({ email: email.toLowerCase() });
-
-    // 2. If not found by email and collegeId is provided, look for a user in this college with this role
-    if (!user && collegeId && role) {
-      user = await User.findOne({ collegeId, role });
-    }
-
-    // 3. Fallback to role if provided
-    if (!user && role) {
-      user = await User.findOne({ role });
-    }
+    // Find user strictly by exact email
+    const user = await User.findOne({ email: String(email).trim().toLowerCase() });
 
     if (!user) {
       return res.status(401).json({ success: false, message: 'Invalid credentials. User not found.' });
@@ -616,7 +606,7 @@ router.post('/login', async (req, res) => {
     if (!user.password) {
       return res.status(401).json({
         success: false,
-        message: 'This account uses Mobile OTP sign-in. Switch to the Mobile OTP tab to log in.'
+        message: 'No password is set for this account. Please contact your administrator.'
       });
     }
 
