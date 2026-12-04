@@ -68,8 +68,8 @@ async function activateUserSubscription(userId, planId, orderId) {
 router.get('/plans', (req, res) => {
   res.json({
     success: true,
-    gateway: 'JUSPAY',
-    liveGatewayConfigured: hasJuspayLiveCredentials(),
+    gateway: 'RAZORPAY',
+    liveGatewayConfigured: Boolean(process.env.RAZORPAY_KEY_ID && process.env.RAZORPAY_KEY_SECRET),
     plans: Object.values(SUBSCRIPTION_PLANS)
   });
 });

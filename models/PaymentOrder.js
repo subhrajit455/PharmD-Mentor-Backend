@@ -29,14 +29,22 @@ const paymentOrderSchema = new mongoose.Schema(
     },
     gateway: {
       type: String,
-      default: 'JUSPAY'
+      default: 'RAZORPAY'
     },
     mode: {
       type: String,
-      enum: ['JUSPAY_LIVE', 'JUSPAY_SANDBOX'],
-      default: 'JUSPAY_SANDBOX'
+      enum: ['JUSPAY_LIVE', 'JUSPAY_SANDBOX', 'RAZORPAY_LIVE', 'RAZORPAY_TEST'],
+      default: 'RAZORPAY_LIVE'
     },
     paymentMethod: {
+      type: String,
+      default: ''
+    },
+    razorpayOrderId: {
+      type: String,
+      default: ''
+    },
+    razorpayPaymentId: {
       type: String,
       default: ''
     },
